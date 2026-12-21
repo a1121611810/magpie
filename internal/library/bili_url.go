@@ -101,6 +101,13 @@ var biliURLLanes = map[string]biliURLLane{
 		on:  func(a *agent.Agent) bool { return strings.HasPrefix(agent.GrokURL(a), biliPrefix) },
 		set: agent.GrokThrough,
 	},
+	// MiniMax Code has no bili plugin, and the mcode CLI and Desktop share
+	// one config.yaml whose magpie provider's baseURL is editable, so it
+	// goes through the prefix as Grok does (#10426).
+	"minimax-code": {
+		on:  func(a *agent.Agent) bool { return strings.HasPrefix(agent.MiniMaxURL(a), biliPrefix) },
+		set: agent.MiniMaxThrough,
+	},
 }
 
 // biliServing says bili start answers at biliOrigin: its health is

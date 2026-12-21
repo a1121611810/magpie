@@ -23,6 +23,7 @@ package agent
 // one of its models, stays.
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -137,6 +138,12 @@ func miniMaxAt(at place, dir string) *Agent {
 		Bin: "mcode", Dir: dir, Path: path,
 		ListOnly: true,
 		Joined:   joined,
+		through: func(prefix string) error {
+			if !onMagpie() {
+				return fmt.Errorf("connect MiniMax Code to magpie first: pick one of magpie's models for it on the Agents page")
+			}
+			return edit.SetYAML(path, edit.KV{Path: mcodeEntry + ".options.baseURL", Value: prefix + at.gw()})
+		},
 		// Disconnect on a default of the user's own takes magpie's entry
 		// out and leaves the default; one of magpie's goes back by the field
 		Unwire: func() error {
@@ -179,8 +186,17 @@ func miniMaxAt(at place, dir string) *Agent {
 			if get(mcodeEntry+".enabled") == "false" {
 				return "MiniMax Code's " + mcodeEntry + " (config.yaml) is turned off, so it no longer reaches magpie"
 			}
-			return wiringOff("MiniMax Code", path, func(k string) (string, bool) { return edit.GetYAML(path, mcodeEntry+".options."+k) },
-				"baseURL", at.gw(), "apiKey", at.gwKey())
+			return wiringOff("MiniMax Code", path, func(k string) (string, bool) {
+				v, ok := edit.GetYAML(path, mcodeEntry+".options."+k)
+				if k == "baseURL" && ok && v != at.gw() {
+					if p, ok := strings.CutSuffix(strings.TrimSuffix(strings.TrimSpace(v), "/"), at.gw()); ok && p != "" && loopbackWithPath(strings.TrimSuffix(p, "/")) {
+						v = at.gw()
+					} else if p := biliToMagpie(v); p != "" {
+						v = at.gw()
+					}
+				}
+				return v, ok
+			}, "baseURL", at.gw(), "apiKey", at.gwKey())
 		},
 		Fields: []Field{{
 			Key: "model", Label: "model",
@@ -237,6 +253,27 @@ func miniMaxAt(at place, dir string) *Agent {
 	}, path)
 }
 
+// MiniMaxThrough puts magpie's provider in MiniMax Code behind a local
+// proxy's prefix, or back on the gateway when prefix is empty (#10426).
+// MiniMax Code Desktop and the CLI share the same config.yaml, so both
+// reach magpie through it. A model pick and a sync keep the prefix, also
+// after the gateway's port moves.
+func MiniMaxThrough(a *Agent, prefix string) error {
+	if a == nil || a.ID != "minimax-code" || a.through == nil {
+		return fmt.Errorf("not MiniMax Code")
+	}
+	return a.through(prefix)
+}
+
+// MiniMaxURL is the baseURL of magpie's provider in MiniMax Code.
+func MiniMaxURL(a *Agent) string {
+	if a == nil {
+		return ""
+	}
+	v, _ := edit.GetYAML(a.Path, mcodeEntry+".options.baseURL")
+	return v
+}
+
 // writeMiniMaxEntryAt puts magpie's entry in MiniMax Code's config.yaml,
 // for a MiniMax Code reaching the gateway at gw, as the catalog is now, over
 // the one there: what magpie sets is set, a model gone from the catalog
@@ -266,7 +303,18 @@ func writeMiniMaxEntryAt(path, gw string) error {
 	}
 	opts := yamlMap(entry, "options")
 	yamlSet(opts, "apiKey", keyAt(gw))
-	yamlSet(opts, "baseURL", gw)
+	// a loopback prefix the user put before magpie's address stays (#10426):
+	// a local proxy's route, as bili's /bili/ lane, also when its upstream
+	// still names the gateway's port before it moved
+	base := gw
+	if v := yamlGet(opts, "baseURL"); v != nil && v.Kind == yaml.ScalarNode {
+		if p, ok := strings.CutSuffix(strings.TrimSuffix(strings.TrimSpace(v.Value), "/"), gw); ok && p != "" && loopbackWithPath(strings.TrimSuffix(p, "/")) {
+			base = p + gw
+		} else if p := biliToMagpie(v.Value); p != "" {
+			base = p + gw
+		}
+	}
+	yamlSet(opts, "baseURL", base)
 	yamlSet(opts, "authMode", "api-key")
 	yamlSet(yamlMap(opts, "headers"), "User-Agent", mcodeUA)
 
